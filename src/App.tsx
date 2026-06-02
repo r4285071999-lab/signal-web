@@ -118,47 +118,46 @@ export default function App() {
     }
     setLoading(false);
   };
+// ── Sign Up ──
+const handleSignUp = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (!signupAgree) {
+    alert("Please agree to SIGNAL content guidelines.");
+    return;
+  }
+  setLoading(true);
 
-  // ── Sign Up ──
-  const handleSignUp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!signupAgree) {
-      alert("Please agree to SIGNAL content guidelines.");
-      return;
-    }
-    setLoading(true);
+  const newClientId = `c-${Date.now().toString().slice(-6)}`;
+  const { error: dbError } = await supabase.from("clients").insert({
+    id: newClientId,
+    company_name: signupCompany,
+    contact_name: signupContact,
+    email: signupEmail,
+    is_trusted: false,
+    status: "ACTIVE",
+  });
 
-    const { data: authData, error: authError } =
-      await supabase.auth.signInWithOtp({ email: signupEmail });
-
-    if (authError) {
-      alert(authError.message);
-      setLoading(false);
-      return;
-    }
-
-    const newClientId = `c-${Date.now().toString().slice(-6)}`;
-    const { error: dbError } = await supabase.from("clients").insert({
-      id: newClientId,
-      company_name: signupCompany,
-      contact_name: signupContact,
-      email: signupEmail,
-      is_trusted: false,
-      status: "ACTIVE",
-    });
-
-    if (dbError && dbError.code !== "23505") {
-      alert("Error creating account. Please try again.");
-      setLoading(false);
-      return;
-    }
-
-    alert(`Check ${signupEmail} for your login code!`);
-    setLoginEmail(signupEmail);
-    setOtpStep(true);
-    setPage("login");
+  if (dbError && dbError.code !== "23505") {
+    alert("Error creating account. Please try again.");
     setLoading(false);
-  };
+    return;
+  }
+
+  const { error: authError } = await supabase.auth.signInWithOtp({ 
+    email: signupEmail 
+  });
+
+  if (authError) {
+    alert(authError.message);
+    setLoading(false);
+    return;
+  }
+
+  setLoginEmail(signupEmail);
+  setOtpStep(true);
+  setPage("login");
+  setLoading(false);
+};
 
   // ── Logout ──
   const handleLogout = async () => {
