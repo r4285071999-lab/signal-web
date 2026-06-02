@@ -258,8 +258,8 @@ export default function App() {
                     <input
                       type="text"
                       required
-                      placeholder="000000"
-                      maxLength={6}
+                      placeholder="00000000"
+                      maxLength={8}
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value)}
                       className="w-full bg-brand-bg-primary border border-brand-border rounded p-3 focus:border-brand-amber focus:outline-none text-brand-text-primary text-2xl text-center tracking-widest"
