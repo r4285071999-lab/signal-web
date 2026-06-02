@@ -1,0 +1,6 @@
+{
+  "name": "SIGNAL",
+  "description": "Platform to train AI on verified human intelligence with scored, honeypot-filtered panels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
