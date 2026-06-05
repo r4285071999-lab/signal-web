@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { supabase } from "../lib/supabase";
 import { 
   AlertTriangle, Check, ShieldAlert, XCircle, Users, Activity, 
   Layers, Plus, Trash2, Calendar, FileText, IndianRupee, RotateCcw, 
@@ -20,6 +21,9 @@ export default function AdminDashboard() {
     clients: [], batches: [], payments: [], annotators: [],
     responses: [], payouts: [], honeypots: [], logs: []
   });
+
+  const [batches, setBatches] = useState<any[]>([]);
+  const [payments, setPayments] = useState<any[]>([]);
 
   const [activeTab, setActiveTab] = useState<"batches" | "payments" | "payouts" | "clients" | "annotators" | "honeypot" | "leaderboard">("batches");
   
@@ -39,6 +43,58 @@ export default function AdminDashboard() {
   // Leaderboard states
   const [leaderboardOnline, setLeaderboardOnline] = useState(true);
 
+
+  const loadAdminData = async () => {
+    const { data: b } = await supabase
+      .from("batches")
+      .select("*, clients(company_name, email)")
+      .order("created_at", { ascending: false });
+    if (b) setBatches(b);
+
+    const { data: p } = await supabase
+      .from("client_payments")
+      .select("*")
+      .order("submitted_at", { ascending: false });
+    if (p) setPayments(p);
+  };
+
+  useEffect(() => {
+    loadAdminData();
+  }, []);
+
+  // --- Supabase: live withdrawal requests ---
+  const [withdrawals, setWithdrawals] = useState<any[]>([]);
+  const [withdrawalsLoading, setWithdrawalsLoading] = useState(false);
+
+  useEffect(() => { fetchWithdrawals(); }, []);
+
+  const fetchWithdrawals = async () => {
+    setWithdrawalsLoading(true);
+    const { data, error } = await supabase
+      .from("withdrawal_requests")
+      .select("*, profiles(operative_name, call_sign)")
+      .order("created_at", { ascending: true });
+    if (!error && data) setWithdrawals(data);
+    setWithdrawalsLoading(false);
+  };
+
+  const handleMarkPaid = async (id: string) => {
+    const { error } = await supabase
+      .from("withdrawal_requests")
+      .update({ status: "paid" })
+      .eq("id", id);
+    if (!error) fetchWithdrawals();
+  };
+
+  const handleMarkFailed = async (id: string) => {
+    const { error } = await supabase
+      .from("withdrawal_requests")
+      .update({ status: "failed" })
+      .eq("id", id);
+    if (!error) fetchWithdrawals();
+  };
+  // --- end Supabase withdrawal logic ---
+
   const refreshDb = () => {
     setDb(getDatabase() || {
       clients: [], batches: [], payments: [], annotators: [],
@@ -49,30 +105,39 @@ export default function AdminDashboard() {
   // Metrics calculation
   const totalClients = db.clients.length;
   const totalAnnotators = db.annotators.length;
-  const tasksLiveToday = db.batches.filter((b: Batch) => b.status === BatchStatus.LIVE).length;
-  const totalRevenue = db.payments.filter((p: ClientPayment) => p.status === PaymentStatus.VERIFIED)
+  const tasksLiveToday = batches.filter((b: Batch) => b.status === BatchStatus.LIVE).length;
+  const totalRevenue = payments.filter((p: ClientPayment) => p.status === PaymentStatus.VERIFIED)
                                     .reduce((acc: number, p: ClientPayment) => acc + p.amount_inr, 0);
 
   // Alerter limits
-  const batchesAwaitingReview = db.batches.filter((b: Batch) => b.status === BatchStatus.PENDING_REVIEW);
-  const paymentsToVerify = db.payments.filter((p: ClientPayment) => p.status === PaymentStatus.SUBMITTED);
+  const batchesAwaitingReview = batches.filter((b: Batch) => b.status === BatchStatus.PENDING_REVIEW);
+  const paymentsToVerify = payments.filter((p: ClientPayment) => p.status === PaymentStatus.SUBMITTED);
   const payoutsPending = db.payouts.filter((p: AnnotatorPayout) => p.status === PayoutStatus.PENDING);
 
   // Action: Approve Batch
-  const handleApproveBatch = (batchId: string) => {
-    const database = getDatabase();
-    if (!database) return;
+  const handleApproveBatch = async (batchId: string) => {
+    const batch = batches.find((b) => b.id === batchId);
+    if (!batch) return;
 
-    const bIdx = database.batches.findIndex((b: Batch) => b.id === batchId);
-    if (bIdx !== -1) {
-      database.batches[bIdx].status = BatchStatus.AWAITING_PAYMENT;
-      database.batches[bIdx].approved_at = new Date().toISOString();
-      saveDatabase(database);
-      addLog("BATCH_APPROVED", "BATCH", batchId, `Batch ${batchId} approved. Awaiting client payment confirmation.`);
-    }
+    await supabase.from("batches").update({
+      status: "AWAITING PAYMENT",
+      approved_at: new Date().toISOString()
+    }).eq("id", batchId);
+
+    await supabase.functions.invoke("send-email", {
+      body: {
+        to: batch.clients.email,
+        subject: "Your SIGNAL batch is approved — complete payment",
+        html: `<p>Hi, your batch <b>${batchId}</b> has been approved.
+             Please log in and complete payment to go live.</p>
+             <p>Pay ₹${batch.cost_inr} via UPI: signal@upi<br/>
+             Reference: SIGNAL-${batchId}</p>`
+      }
+    });
+
     setSelectedBatchForReviewId(null);
     setRejectionReason("");
-    refreshDb();
+    loadAdminData();
   };
 
   // Action: Reject Batch
@@ -93,32 +158,22 @@ export default function AdminDashboard() {
     refreshDb();
   };
 
-  // Action: Verify receipt check and transition Batch to LIVE with randomized starting collected responses
-  const handleVerifyPayment = (paymentId: string) => {
-    const database = getDatabase();
-    if (!database) return;
+  // Action: Verify receipt check and transition Batch to LIVE
+  const handleVerifyPayment = async (paymentId: string) => {
+    const payment = payments.find((p: ClientPayment) => p.id === paymentId);
+    if (!payment) return;
 
-    const pIdx = database.payments.findIndex((p: ClientPayment) => p.id === paymentId);
-    if (pIdx !== -1) {
-      database.payments[pIdx].status = PaymentStatus.VERIFIED;
-      database.payments[pIdx].verified_at = new Date().toISOString();
+    await supabase.from("client_payments").update({
+      status: "VERIFIED",
+      verified_at: new Date().toISOString()
+    }).eq("id", paymentId);
 
-      const bId = database.payments[pIdx].batch_id;
-      const bIdx = database.batches.findIndex((b: Batch) => b.id === bId);
-      if (bIdx !== -1) {
-        database.batches[bIdx].status = BatchStatus.LIVE;
-        database.batches[bIdx].paid_at = new Date().toISOString();
-        // Simulate a few starting responses to make dashboard visually exciting!
-        database.batches[bIdx].responses_collected = Math.min(
-          database.batches[bIdx].responses_collected + Math.floor(Math.random() * 20) + 1,
-          database.batches[bIdx].panel_size
-        );
-      }
+    await supabase.from("batches").update({
+      status: "LIVE",
+      paid_at: new Date().toISOString()
+    }).eq("id", payment.batch_id);
 
-      saveDatabase(database);
-      addLog("PAYMENT_VERIFIED", "PAYMENT", paymentId, `Manual UPI verification completed for Invoice ${paymentId}. Batch is now LIVE.`);
-    }
-    refreshDb();
+    loadAdminData();
   };
 
   // Action: Reject receipt
@@ -341,11 +396,11 @@ export default function AdminDashboard() {
                   <div className="p-3 bg-brand-bg-elevated/40 border-b border-brand-border">
                     <span className="text-[10px] font-mono font-bold text-brand-text-muted uppercase">CLIENT TASK BATCH INSTRUCTIONS BLOCK</span>
                   </div>
-                  {db.batches.length === 0 ? (
+                  {batches.length === 0 ? (
                     <p className="p-8 text-center text-xs text-brand-text-muted font-mono">No entries logged.</p>
                   ) : (
                     <div className="divide-y divide-brand-border">
-                      {db.batches.map((b: Batch) => (
+                      {batches.map((b: Batch) => (
                         <div key={b.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between text-xs font-mono gap-3 hover:bg-brand-bg-elevated/10">
                           <div>
                             <p className="font-bold text-brand-text-primary">{b.id} · {b.task_type}</p>
@@ -377,9 +432,9 @@ export default function AdminDashboard() {
               ) : (
                 /* Core founder moderation screen */
                 (() => {
-                  const rBatch = db.batches.find((b: Batch) => b.id === selectedBatchForReviewId);
+                  const rBatch = batches.find((b: Batch) => b.id === selectedBatchForReviewId);
                   if (!rBatch) return null;
-                  const owner = db.clients.find((c: Client) => c.id === rBatch.client_id) || { company_name: "Unknown", email: "none" };
+                  const owner = (rBatch as any).clients || db.clients.find((c: Client) => c.id === rBatch.client_id) || { company_name: "Unknown", email: "none" };
                   return (
                     <div className="border border-brand-amber/30 rounded-xl bg-brand-bg-surface overflow-hidden p-5 space-y-6">
                       <div className="flex justify-between items-center border-b border-brand-border pb-3">
@@ -549,56 +604,83 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {/* TAB 3: ANNOTATOR PAYOUTS QUEUE FIFO */}
+          {/* TAB 3: ANNOTATOR PAYOUTS QUEUE — live from Supabase */}
           {activeTab === "payouts" && (
             <div className="space-y-4 font-mono text-xs">
               <div className="bg-brand-bg-surface border border-brand-border rounded-lg overflow-hidden">
                 <div className="p-3 bg-brand-bg-elevated/40 border-b border-brand-border flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-brand-text-muted uppercase">ANOTATOR EARNED TOKENS REDEMPTIONS DEPLOYMENT QUEUE (FIFO)</span>
-                  <span className="text-[10px] text-brand-amber font-semibold">Oldest First</span>
+                  <span className="text-[10px] font-bold text-brand-text-muted uppercase">ANNOTATOR WITHDRAWAL REQUESTS — LIVE (FIFO)</span>
+                  <button onClick={fetchWithdrawals} className="text-[10px] text-brand-amber font-semibold hover:underline cursor-pointer">↻ Refresh</button>
                 </div>
 
-                {payoutsToVerify(db).length === 0 ? (
-                  <p className="p-8 text-center text-brand-text-muted italic">No withdrawal payouts in queue pending.</p>
+                {withdrawalsLoading ? (
+                  <p className="p-8 text-center text-brand-text-muted italic">Loading...</p>
+                ) : withdrawals.filter(w => w.status === "pending").length === 0 ? (
+                  <p className="p-8 text-center text-brand-text-muted italic">No pending withdrawal requests.</p>
                 ) : (
                   <div className="divide-y divide-brand-border">
-                    {payoutsToVerify(db).map((payout: AnnotatorPayout) => {
-                      const annAlias = db.annotators.find((a: Annotator) => a.id === payout.annotator_id)?.alias || "unknown";
-                      return (
-                        <div key={payout.id} className="p-4 space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                            <div>
-                              <p className="font-bold text-brand-text-primary">Redeem ID: {payout.id} · Wallet alias: @{annAlias}</p>
-                              <span className="text-brand-text-muted">Cash conversion required: <b className="text-brand-amber">₹{payout.amount_inr}</b> ({payout.tokens_redeemed} SGN tokens)</span>
-                            </div>
-
-                            <div className="flex gap-2">
-                              <button
-                                onClick={() => handleProcessPayout(payout.id)}
-                                className="bg-brand-teal text-brand-bg-primary font-bold px-3 py-1.5 rounded text-[11px] hover:bg-brand-teal/90 cursor-pointer"
-                              >
-                                MARK SENT (CONFIRM MANUAL TRANSFER)
-                              </button>
-                              <button
-                                onClick={() => handleFailPayout(payout.id, "UPI reference bounced")}
-                                className="bg-brand-bg-elevated hover:bg-brand-red hover:text-white border border-brand-border hover:border-brand-red px-2.5 py-1.5 rounded text-[11px] cursor-pointer"
-                              >
-                                FAIL (BOUNCED)
-                              </button>
-                            </div>
+                    {withdrawals.filter(w => w.status === "pending").map((req: any) => (
+                      <div key={req.id} className="p-4 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                          <div>
+                            <p className="font-bold text-brand-text-primary">
+                              @{req.profiles?.call_sign || req.profiles?.operative_name || "unknown"}
+                            </p>
+                            <span className="text-brand-text-muted">
+                              Cash required: <b className="text-brand-amber">₹{req.rupees}</b> ({req.tokens} SGN tokens)
+                            </span>
+                            <p className="text-brand-text-muted mt-0.5">
+                              Requested: {req.created_at ? new Date(req.created_at).toLocaleString("en-IN") : "—"}
+                            </p>
                           </div>
 
-                          <div className="bg-brand-bg-primary border border-brand-border/40 p-3 rounded space-y-1 bg-gradient-to-r from-brand-bg-primary to-[#06b6d4]/5">
-                            <p className="text-[11px] text-brand-text-muted">MANUAL UPI BANK ADDRESS DATA COORDINATES:</p>
-                            <p className="text-xs text-brand-text-primary">UPI Payee ID: <strong className="select-all font-bold text-brand-teal">{payout.upi_id}</strong></p>
-                            <p className="text-xs text-brand-text-muted">Recipient name registered: <span className="font-bold text-brand-text-primary">{payout.real_name}</span></p>
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => handleMarkPaid(req.id)}
+                              className="bg-brand-teal text-brand-bg-primary font-bold px-3 py-1.5 rounded text-[11px] hover:bg-brand-teal/90 cursor-pointer"
+                            >
+                              ✓ MARK PAID
+                            </button>
+                            <button
+                              onClick={() => handleMarkFailed(req.id)}
+                              className="bg-brand-bg-elevated hover:bg-brand-red hover:text-white border border-brand-border hover:border-brand-red px-2.5 py-1.5 rounded text-[11px] cursor-pointer"
+                            >
+                              ✗ FAIL
+                            </button>
                           </div>
                         </div>
-                      );
-                    })}
+
+                        <div className="bg-brand-bg-primary border border-brand-border/40 p-3 rounded space-y-1">
+                          <p className="text-[11px] text-brand-text-muted">UPI DETAILS:</p>
+                          <p className="text-xs text-brand-text-primary">UPI ID: <strong className="select-all font-bold text-brand-teal">{req.upi_id}</strong></p>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
+
+              {/* Past requests — paid/failed */}
+              {withdrawals.filter(w => w.status !== "pending").length > 0 && (
+                <div className="bg-brand-bg-surface border border-brand-border rounded-lg overflow-hidden">
+                  <div className="p-3 bg-brand-bg-elevated/40 border-b border-brand-border">
+                    <span className="text-[10px] font-bold text-brand-text-muted uppercase">COMPLETED REQUESTS</span>
+                  </div>
+                  <div className="divide-y divide-brand-border">
+                    {withdrawals.filter(w => w.status !== "pending").map((req: any) => (
+                      <div key={req.id} className="p-3 flex items-center justify-between text-xs">
+                        <div>
+                          <span className="font-bold text-brand-text-primary">@{req.profiles?.call_sign || "unknown"}</span>
+                          <span className="text-brand-text-muted ml-2">₹{req.rupees} · {req.upi_id}</span>
+                        </div>
+                        <span className={req.status === "paid" ? "text-brand-teal font-bold" : "text-brand-red font-bold"}>
+                          {req.status === "paid" ? "✓ PAID" : "✗ FAILED"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

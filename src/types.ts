@@ -154,8 +154,10 @@ export interface UserSession {
   role: "admin" | "client";
   companyName?: string;
   contactName?: string;
-}
 
+  isTrusted?: boolean;
+
+}
 // --- BASE PRICES FOR TASK TYPES ---
 export const BASE_RATES_INR: Record<TaskType, number> = {
   [TaskType.AI_QUALITY]: 18,

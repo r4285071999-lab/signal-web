@@ -18,11 +18,39 @@ export default function App() {
   const [otpCode, setOtpCode] = useState("");
   const [otpStep, setOtpStep] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [dbStats] = useState({
-    activeAnnotators: 894,
-    tasksCompleted: 45290,
-    avgAccuracy: 93.4,
+  const [dbStats, setDbStats] = useState({
+    activeAnnotators: 0,
+    tasksCompleted: 0,
+    avgAccuracy: 0,
   });
+
+  useEffect(() => {
+    const fetchStats = async () => {
+      const { count: annotators } = await supabase
+        .from("profiles")
+        .select("*", { count: "exact", head: true })
+        .eq("status", "active");
+
+      const { count: tasks } = await supabase
+        .from("submissions")
+        .select("*", { count: "exact", head: true });
+
+      const { data: acc } = await supabase
+        .from("profiles")
+        .select("accuracy_score");
+
+      const avg = acc && acc.length > 0
+        ? acc.reduce((s, r) => s + (r.accuracy_score || 0), 0) / acc.length
+        : 0;
+
+      setDbStats({
+        activeAnnotators: annotators || 0,
+        tasksCompleted: tasks || 0,
+        avgAccuracy: parseFloat(avg.toFixed(1)),
+      });
+    };
+    fetchStats();
+  }, []);
 
   const ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL;
 
@@ -79,6 +107,7 @@ export default function App() {
         role: "client",
         companyName: client.company_name,
         contactName: client.contact_name,
+        isTrusted: client.is_trusted,
       };
       setSession(clientSess);
       setPage("client");
@@ -334,7 +363,7 @@ const handleSignUp = async (e: React.FormEvent) => {
               company_name: session.companyName || "",
               contact_name: session.contactName || "",
               email: session.email,
-              is_trusted: false,
+              is_trusted: session.isTrusted ?? false,
               created_at: new Date().toISOString(),
               status: "ACTIVE",
             }}
@@ -347,7 +376,7 @@ const handleSignUp = async (e: React.FormEvent) => {
         {page === "new-task" && session?.role === "client" && (
           <ClientTaskWizard
             clientId={session.userId}
-            isTrustedClient={false}
+            isTrustedClient={session.isTrusted ?? false}
             onCancel={() => setPage("client")}
             onSubmitSuccess={() => setPage("client")}
           />
